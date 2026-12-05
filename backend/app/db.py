@@ -751,7 +751,8 @@ def _project_month_stats(
         """
         SELECT COALESCE(SUM(users), 0) AS users,
                COALESCE(SUM(pageviews), 0) AS pageviews,
-               COALESCE(SUM(affiliate_clicks), 0) AS affiliate_clicks,
+               COALESCE(SUM(CASE WHEN source != 'travelpayouts' THEN affiliate_clicks ELSE 0 END), 0) AS web_clicks,
+               COALESCE(SUM(CASE WHEN source = 'travelpayouts' THEN affiliate_clicks ELSE 0 END), 0) AS tp_clicks,
                COALESCE(SUM(impressions), 0) AS impressions,
                COALESCE(SUM(search_clicks), 0) AS search_clicks
           FROM daily_traffic
@@ -765,7 +766,7 @@ def _project_month_stats(
     net_profit_krw = revenue_krw - cost_krw
     users_30d = int(traffic["users"])
     pageviews_30d = int(traffic["pageviews"])
-    affiliate_clicks_30d = max(int(traffic["affiliate_clicks"]), int(rev["rev_clicks"]))
+    affiliate_clicks_30d = max(int(traffic["web_clicks"]), int(traffic["tp_clicks"]), int(rev["rev_clicks"]))
     ctr_pct = round((affiliate_clicks_30d / users_30d) * 100.0, 2) if users_30d > 0 else 0.0
     rpm_krw = int(round((revenue_krw / pageviews_30d) * 1000)) if pageviews_30d > 0 else 0
     epc_krw = int(round(revenue_krw / affiliate_clicks_30d)) if affiliate_clicks_30d > 0 else 0

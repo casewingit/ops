@@ -62,26 +62,41 @@ def test_sync_health_and_travelpayouts_with_mock_transport(client, monkeypatch):
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.travelpayouts.com":
+            body = request.read().decode("utf-8")
+            if '"redirect"' in body:
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {"date": "2026-12-04", "type": "redirect"},
+                            {"date": "2026-12-04", "type": "redirect"},
+                        ]
+                    },
+                )
             return httpx.Response(
                 200,
                 json={
                     "results": [
                         {
                             "action_id": "act-101",
-                            "campaign_id": "klook",
+                            "campaign_id": 100,
+                            "campaign_name_en": "Klook",
                             "state": "paid",
-                            "profit_usd": 12.5,
-                            "created_at": "2026-12-04T11:22:00Z",
+                            "paid_profit_usd": 12.5,
+                            "processing_profit_usd": 0.0,
+                            "date": "2026-12-04",
                             "sub_id": "jp-osaka",
-                            "marker": "815074",
+                            "type": "action",
                         },
                         {
                             "action_id": "act-102",
-                            "campaign_id": "aviasales",
+                            "campaign_id": 100,
+                            "campaign_name_en": "Aviasales",
                             "state": "cancelled",
-                            "profit_usd": 5.0,
-                            "created_at": "2026-12-04T12:00:00Z",
-                            "marker": "815074",
+                            "paid_profit_usd": 0.0,
+                            "processing_profit_usd": 5.0,
+                            "date": "2026-12-04",
+                            "type": "action",
                         },
                     ]
                 },
@@ -100,7 +115,7 @@ def test_sync_health_and_travelpayouts_with_mock_transport(client, monkeypatch):
     h_run, tp_run = asyncio.run(run_mocked())
     assert h_run["status"] == "ok"
     assert tp_run["status"] == "ok"
-    assert tp_run["records_synced"] == 1
+    assert tp_run["records_synced"] == 3
 
     trip_proj = db.get_project("trip")
     assert trip_proj["health"]["ok"] is True

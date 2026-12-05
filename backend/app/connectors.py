@@ -181,26 +181,36 @@ async def sync_travelpayouts(days: int = 30, client: httpx.AsyncClient | None = 
 
     end_date = db.today_kst()
     start_date = end_date - timedelta(days=days - 1)
-    payload = {
+    action_payload = {
         "fields": [
             "action_id",
             "campaign_id",
+            "campaign_name_en",
             "state",
-            "profit_usd",
+            "paid_profit_usd",
+            "processing_profit_usd",
             "price_usd",
-            "created_at",
+            "date",
             "sub_id",
-            "marker",
+            "type",
         ],
         "filters": [
-            {
-                "field": "created_at",
-                "op": "ge",
-                "value": f"{start_date.isoformat()}T00:00:00Z",
-            }
+            {"field": "type", "op": "eq", "value": "action"},
+            {"field": "date", "op": "ge", "value": start_date.isoformat()},
+            {"field": "date", "op": "le", "value": end_date.isoformat()},
         ],
-        "sort": [{"field": "created_at", "order": "desc"}],
+        "sort": [{"field": "date", "order": "desc"}],
         "limit": 200,
+    }
+    redirect_payload = {
+        "fields": ["date", "type"],
+        "filters": [
+            {"field": "type", "op": "eq", "value": "redirect"},
+            {"field": "date", "op": "ge", "value": start_date.isoformat()},
+            {"field": "date", "op": "le", "value": end_date.isoformat()},
+        ],
+        "sort": [{"field": "date", "order": "desc"}],
+        "limit": 1000,
     }
 
     own_client = client is None
@@ -208,11 +218,8 @@ async def sync_travelpayouts(days: int = 30, client: httpx.AsyncClient | None = 
         client = httpx.AsyncClient(timeout=20.0)
     try:
         assert client is not None
-        resp = await client.post(
-            TRAVELPAYOUTS_STATS_URL,
-            headers={"X-Access-Token": token, "Content-Type": "application/json"},
-            json=payload,
-        )
+        headers = {"X-Access-Token": token, "Content-Type": "application/json"}
+        resp = await client.post(TRAVELPAYOUTS_STATS_URL, headers=headers, json=action_payload)
         resp.raise_for_status()
         body = resp.json()
         rows = body.get("results") or body.get("data") or []
@@ -220,20 +227,27 @@ async def sync_travelpayouts(days: int = 30, client: httpx.AsyncClient | None = 
         synced = 0
         for row in rows:
             action_id = str(row.get("action_id") or "").strip()
-            created = str(row.get("created_at") or "")[:10]
+            created = str(row.get("date") or row.get("created_at") or "")[:10]
             if not action_id or len(created) != 10:
                 continue
             raw_state = str(row.get("state") or "").lower()
             if raw_state in {"cancelled", "canceled", "rejected"}:
                 continue
-            status = "paid" if raw_state == "paid" else ("confirmed" if raw_state in {"approved", "confirmed"} else "estimated")
-            profit_usd = float(row.get("profit_usd") or 0.0)
+            paid_usd = float(row.get("paid_profit_usd") or 0.0)
+            proc_usd = float(row.get("processing_profit_usd") or 0.0)
+            profit_usd = paid_usd if paid_usd > 0 else (proc_usd if proc_usd > 0 else float(row.get("profit_usd") or 0.0))
             if profit_usd < 0:
                 continue
-            marker = str(row.get("marker") or "").strip()
+            if raw_state == "paid" or paid_usd > 0:
+                status = "paid"
+            elif raw_state in {"approved", "confirmed"}:
+                status = "confirmed"
+            else:
+                status = "estimated"
+            marker = str(row.get("referral_marker") or row.get("marker") or "").strip()
             project_id = marker_map.get(marker, default_project)
             sub_id = str(row.get("sub_id") or "").strip()
-            campaign = str(row.get("campaign_id") or "").strip()
+            campaign = str(row.get("campaign_name_en") or row.get("campaign_id") or "").strip()
             db.insert_revenue(
                 {
                     "date": created,
@@ -248,16 +262,41 @@ async def sync_travelpayouts(days: int = 30, client: httpx.AsyncClient | None = 
                     "status": status,
                     "entry_mode": "auto_api",
                     "external_ref": f"tp:{action_id}",
-                    "memo": f"Travelpayouts campaign={campaign or 'n/a'} state={raw_state or 'pending'}",
+                    "memo": f"Travelpayouts {campaign or 'n/a'} ({raw_state or 'processing'})",
                 }
             )
             synced += 1
+
+        # Also count Travelpayouts affiliate redirect clicks per day (non-fatal if unavailable)
+        redirect_total = 0
+        try:
+            r_resp = await client.post(TRAVELPAYOUTS_STATS_URL, headers=headers, json=redirect_payload)
+            if r_resp.status_code == 200:
+                r_rows = r_resp.json().get("results") or []
+                by_day: dict[str, int] = {}
+                for r_row in r_rows:
+                    d_str = str(r_row.get("date") or "")[:10]
+                    if len(d_str) == 10:
+                        by_day[d_str] = by_day.get(d_str, 0) + 1
+                for d_str, cnt in by_day.items():
+                    db.upsert_daily_traffic(
+                        {
+                            "date": d_str,
+                            "project_id": default_project,
+                            "source": "travelpayouts",
+                            "affiliate_clicks": cnt,
+                        }
+                    )
+                    redirect_total += cnt
+        except Exception as exc:
+            logger.info("Travelpayouts redirect count skipped: %s", exc)
+
         return db.record_sync_run(
             connector="travelpayouts",
-            project_id="all",
+            project_id=default_project,
             status="ok",
-            records_synced=synced,
-            message=f"최근 {days}일 내 {synced}건 동기화",
+            records_synced=synced + redirect_total,
+            message=f"최근 {days}일: 예약 {synced}건 · 제휴 클릭 {redirect_total}회",
             started_at=started,
         )
     except Exception as exc:
