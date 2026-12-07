@@ -78,8 +78,8 @@ jobs:
           push: true
           provenance: false
           tags: |
-            ghcr.io/casewingit/ops:sha-${{ github.sha }}
-            ghcr.io/casewingit/ops:main
+            ghcr.io/wingcraft-co/ops:sha-${{ github.sha }}
+            ghcr.io/wingcraft-co/ops:main
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

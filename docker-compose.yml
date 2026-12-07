@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/casewingit/ops:${IMAGE_TAG:-main}
+    image: ghcr.io/wingcraft-co/ops:${IMAGE_TAG:-main}
     container_name: hyojin-ops
     restart: unless-stopped
 

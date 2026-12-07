@@ -73,7 +73,7 @@ curl -s http://127.0.0.1:9005/api/health
 
 `/etc/home-deployer/hyojin.conf`에 아래 한 줄(탭 구분) 추가:
 ```text
-ops	casewingit/ops	/srv/users/hyojin/ops	hyojin-ops	sqlite	-
+ops	wingcraft-co/ops	/srv/users/hyojin/ops	hyojin-ops	sqlite	-
 ```
 
 ---
