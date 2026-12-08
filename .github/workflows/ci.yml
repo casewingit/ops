@@ -77,6 +77,8 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           tags: |
             ghcr.io/wingcraft-co/ops:sha-${{ github.sha }}
             ghcr.io/wingcraft-co/ops:main

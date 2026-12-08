@@ -62,6 +62,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <TopNav
         user={bootstrap?.user || "local-dev"}
+        appVersion={bootstrap?.app_version || ""}
         accessEnforced={bootstrap?.auth.cloudflare_access_enforced ?? false}
         activeTab={activeTab}
         onSelectTab={setActiveTab}

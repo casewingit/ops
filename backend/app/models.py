@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field, field_validator
 ProjectStatus = Literal["active", "paused", "archived"]
 RevenueStatus = Literal["estimated", "confirmed", "paid"]
 EntryMode = Literal["auto_api", "csv_import", "manual"]
+DeployMode = Literal["home-deployer", "manual", ""]
+REPO_PATTERN = r"^$|^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
 
 
 class StageTargets(BaseModel):
@@ -34,6 +36,8 @@ class ProjectCreate(BaseModel):
     ga4_property_id: str = Field(default="", max_length=40)
     gsc_site_url: str = Field(default="", max_length=200)
     travelpayouts_marker: str = Field(default="", max_length=40)
+    repo: str = Field(default="", max_length=100, pattern=REPO_PATTERN)
+    deploy_mode: DeployMode = ""
     stage_targets: StageTargets = Field(default_factory=StageTargets)
 
 
@@ -47,6 +51,8 @@ class ProjectUpdate(BaseModel):
     ga4_property_id: str | None = Field(default=None, max_length=40)
     gsc_site_url: str | None = Field(default=None, max_length=200)
     travelpayouts_marker: str | None = Field(default=None, max_length=40)
+    repo: str | None = Field(default=None, max_length=100, pattern=REPO_PATTERN)
+    deploy_mode: DeployMode | None = None
     stage_targets: StageTargets | None = None
 
 
@@ -111,5 +117,5 @@ class TimeEntryCreate(BaseModel):
 
 
 class SyncRequest(BaseModel):
-    connectors: list[Literal["health", "travelpayouts", "ga4", "gsc"]] | None = None
+    connectors: list[Literal["health", "deploys", "travelpayouts", "ga4", "gsc"]] | None = None
     days: int = Field(default=30, ge=1, le=90)

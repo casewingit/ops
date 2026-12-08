@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { CheckCircle2, FolderPlus, Plug, RefreshCw, Save, XCircle } from "lucide-react";
-import type { ConnectorStatus, Project, ProjectStatus, StageTargets, SyncRun } from "../types";
+import type { ConnectorStatus, DeployMode, Project, ProjectStatus, StageTargets, SyncConnectorId, SyncRun } from "../types";
 import { api } from "../utils/api";
 import { formatTimestampKst } from "../utils/format";
 
@@ -28,6 +28,8 @@ function ProjectEditorCard({ project, onSaved }: { project: Project; onSaved: ()
   const [ga4Id, setGa4Id] = useState(project.ga4_property_id);
   const [gscUrl, setGscUrl] = useState(project.gsc_site_url);
   const [tpMarker, setTpMarker] = useState(project.travelpayouts_marker);
+  const [repo, setRepo] = useState(project.repo);
+  const [deployMode, setDeployMode] = useState<DeployMode>(project.deploy_mode);
   const [targets, setTargets] = useState<StageTargets>(project.stage_targets);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
@@ -44,6 +46,8 @@ function ProjectEditorCard({ project, onSaved }: { project: Project; onSaved: ()
         ga4_property_id: ga4Id.trim(),
         gsc_site_url: gscUrl.trim(),
         travelpayouts_marker: tpMarker.trim(),
+        repo: repo.trim(),
+        deploy_mode: deployMode,
         stage_targets: targets,
       });
       setSavedMsg(true);
@@ -115,6 +119,27 @@ function ProjectEditorCard({ project, onSaved }: { project: Project; onSaved: ()
             onChange={(e) => setTpMarker(e.target.value)}
             className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
           />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-semibold text-slate-500">GitHub 저장소</span>
+          <input
+            placeholder="wingcraft-co/이름"
+            value={repo}
+            onChange={(e) => setRepo(e.target.value)}
+            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-semibold text-slate-500">배포 방식</span>
+          <select
+            value={deployMode}
+            onChange={(e) => setDeployMode(e.target.value as DeployMode)}
+            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5"
+          >
+            <option value="home-deployer">home-deployer 자동 배포</option>
+            <option value="manual">수동 배포</option>
+            <option value="">미지정</option>
+          </select>
         </label>
       </div>
 
@@ -210,7 +235,7 @@ export function SettingsTab({ projects, connectors, recentSyncs, onRefresh }: Pr
   const [newColor, setNewColor] = useState("#7c3aed");
   const [err, setErr] = useState<string | null>(null);
 
-  const runSingleSync = async (id: "health" | "travelpayouts" | "ga4" | "gsc") => {
+  const runSingleSync = async (id: SyncConnectorId) => {
     setSyncingId(id);
     try {
       await api.sync([id]);
@@ -258,7 +283,7 @@ export function SettingsTab({ projects, connectors, recentSyncs, onRefresh }: Pr
         </h2>
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           {connectors.map((c) => {
-            const runnable = c.id === "health" || c.id === "travelpayouts" || c.id === "ga4" || c.id === "gsc";
+            const runnable = ["health", "deploys", "travelpayouts", "ga4", "gsc"].includes(c.id);
             return (
               <div key={c.id} className="flex flex-col justify-between rounded-xl border border-slate-200 p-4">
                 <div>
@@ -285,7 +310,7 @@ export function SettingsTab({ projects, connectors, recentSyncs, onRefresh }: Pr
                     <button
                       type="button"
                       disabled={syncingId === c.id}
-                      onClick={() => runSingleSync(c.id as "health" | "travelpayouts" | "ga4" | "gsc")}
+                      onClick={() => runSingleSync(c.id as SyncConnectorId)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       <RefreshCw className={`h-3 w-3 ${syncingId === c.id ? "animate-spin" : ""}`} />

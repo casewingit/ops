@@ -6,23 +6,33 @@
 
 ---
 
-## 주요 기능
+## 화면에 나오는 것 (2026-12 기준)
 
-1. **전체 프로젝트 한눈에 보기 (Portfolio Grid)**
-   - 등록된 모든 프로젝트의 실시간 헬스체크(`200 OK · ms`), 이번 달 매출/비용/순이익, 30일 방문자(MAU), CTR, RPM, 도메인 분리 기준 진행률을 카드로 비교
-   - 카드 클릭 시 해당 프로젝트 단독 드릴다운, 새 프로젝트 추가/보류 전환 및 목표치 커스터마이징 지원
-2. **Stage-Gate 목표 & 엑싯 밸류 트래커**
-   - **1단계 단기 목표** → **도메인 분리 Gate (MAU 1만 / 월 순이익 50만)** → **2단계 장기 목표(엑싯)** 진행률 게이지
-   - 최근 3개월 평균 순이익 기반 추정 엑싯 밸류 (`24×` / `30×` / `36×`)
-3. **수익 효율 분석 (Unit Economics)**
-   - 채널별(Travelpayouts, 쿠팡, AdSense, 보험, eSIM 등) 수익 비중 · EPC · 전환율
-   - Sub-ID(도시/슬롯)별 수익 랭킹 및 GA4 인기 페이지/도시 조회수
-4. **수익 · 비용 원장 & 엑싯용 P&L 내보내기**
-   - 단건 수익(KRW/USD/EUR 환율 환산) 및 고정비/변동비 등록
-   - **쿠팡 파트너스 CSV 업로더** (UTF-8/CP949 자동 감지, 중복 행 자동 병합)
-   - 프로젝트별 단독 매각 실사(Due Diligence)에 바로 쓸 수 있는 **12개월 월별 P&L CSV 내보내기**
-5. **매일 오전 07:00 KST 자동 동기화** (`trip` 06:30 동기화 직후)
-   - 서비스 `/api/health` 점검 · Travelpayouts 통계 API · GA4 Data API v1 · Google Search Console API (미설정 커넥터는 자동 스킵)
+1. **프로젝트 현황** — 프로젝트마다 카드 1장
+   - 서비스 헬스체크(`정상 · ms`)와 서비스가 스스로 보고하는 값(트립위키 데이터 수집 시각, 어반프렙 버전·DB 연결)
+   - 30일 방문자(GA4 순방문자 `activeUsers`), 구글 검색 클릭(GSC), 제휴 클릭(방문자 대비)
+   - 이번 달 매출 · 비용 · 순이익, 다음 목표(단기 → 도메인 분리 → 장기)까지 진행률
+   - 최근 배포 커밋 · 시각 · 열린 배포 실패 이슈 수(`home-deployer`가 남기는 `deploy:success` / `deploy:failed` 이슈 기준), 저장소 링크
+   - `보류` 프로젝트도 실제 서비스 응답 여부를 함께 표시
+2. **월별 추이** — 월별 방문자(GA4 월간 순방문자) · 매출 · 비용 · 순이익, 12개월 P&L CSV 내보내기
+3. **수익 · 비용** — 수익(KRW/USD/EUR 환산), 고정비/변동비, 투입 시간 입력, 쿠팡 파트너스 정산 CSV 업로드(UTF-8/CP949, 중복 병합)
+4. **설정** — 커넥터 상태와 수동 실행, 프로젝트별 GA4·GSC·Travelpayouts·GitHub 저장소·배포 방식·목표치 편집, 동기화 로그
+
+### 자동 동기화 (매일 07:00 KST, `trip` 06:30 수집 직후)
+
+| 커넥터 | 출처 | 가져오는 것 |
+|---|---|---|
+| `health` | 각 서비스 `/api/health` | 응답 코드 · 지연시간 · 응답 본문의 `status/version/db/last_sync/last_status` |
+| `deploys` | GitHub REST `GET /repos/{repo}/issues` (공개 저장소는 토큰 없이, 비공개는 선택 `OPS_GITHUB_TOKEN`) | 최근 `deploy:success` 이슈의 커밋 · 시각, 열린 `deploy:failed` 수 |
+| `travelpayouts` | Travelpayouts Statistics API v1 | 예약 커미션, 제휴 리디렉트 클릭 |
+| `ga4` | GA4 Data API `runReport` | 일별 사용자·세션·PV, 30일/월별 순방문자, 제휴 클릭 이벤트(`affiliate_outbound_click`, `click_coupang_link`), 상위 페이지 |
+| `gsc` | Search Console API | 도메인별 검색 노출 · 클릭 · 평균 순위 |
+
+미설정 커넥터는 자동으로 건너뜁니다. 쿠팡 파트너스는 스크래핑하지 않고 CSV 업로드·수동 입력만 받습니다.
+
+> 방문자 수: GA4 `activeUsers`는 기간 안의 중복 제거 사용자 수라서, 일별 값을 더하면 여러 날 들어온 사람이 여러 번 셉니다. 그래서 30일·월별 방문자는 기간 전체로 따로 조회한 값을 씁니다. 그 값이 아직 없으면 일별 합계로 대신하고 화면에 `(일별 합계)` / `*`로 표시합니다.
+
+> API는 화면에 없는 항목(인사이트, 노선도, 엑싯 밸류 추정, 채널별 수익)도 계속 반환합니다.
 
 ---
 
@@ -69,9 +79,9 @@ curl -s http://127.0.0.1:9005/api/health
    - Google Search Console (`wingcraft.co` 도메인 속성)의 **사용자 및 권한 → 제한됨(Restricted)** 으로 추가
 4. `ops.wingcraft.co`의 **[연동 · 목표 설정]** 탭에서 각 프로젝트의 GA4 속성 ID(숫자)를 입력하고 저장 → **전체 동기화** 클릭
 
-### 4. `home-deployer` 자동 배포 합류 (GitHub 푸시 후)
+### 4. 배포 (`home-deployer` 자동 배포)
 
-`/etc/home-deployer/hyojin.conf`에 아래 한 줄(탭 구분) 추가:
+`main`에 머지하면 CI가 테스트 후 `ghcr.io/wingcraft-co/ops:sha-<커밋>` 이미지를 올리고, 홈서버 `home-deployer`가 5분 안에 받아 교체합니다(서버에서 빌드하지 않음, `.env`·`data/` 유지). 결과는 이 저장소의 `deploy:success` / `deploy:failed` 이슈로 남습니다. 등록 줄(`/etc/home-deployer/hyojin.conf`, 탭 구분):
 ```text
 ops	wingcraft-co/ops	/srv/users/hyojin/ops	hyojin-ops	sqlite	-
 ```

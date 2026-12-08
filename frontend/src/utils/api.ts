@@ -2,9 +2,11 @@ import type {
   BootstrapResponse,
   CostEntry,
   OverviewResponse,
+  DeployMode,
   Project,
   RevenueEntry,
   StageTargets,
+  SyncConnectorId,
   SyncRun,
   TimeEntry,
   UnitEconomicsResponse,
@@ -172,6 +174,8 @@ export const api = {
       ga4_property_id: string;
       gsc_site_url: string;
       travelpayouts_marker: string;
+      repo: string;
+      deploy_mode: DeployMode;
       stage_targets: StageTargets;
     }>
   ) =>
@@ -181,7 +185,7 @@ export const api = {
       body: JSON.stringify(payload),
     }).then((r) => handleJson<Project>(r)),
 
-  sync: (connectors?: Array<"health" | "travelpayouts" | "ga4" | "gsc">) =>
+  sync: (connectors?: SyncConnectorId[]) =>
     fetch("/api/sync", {
       method: "POST",
       headers: MUTATION_HEADERS,

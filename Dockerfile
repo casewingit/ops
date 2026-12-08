@@ -9,7 +9,11 @@ RUN npm run build
 # Stage 2: Lightweight Python FastAPI + SQLite runtime
 FROM python:3.12-slim AS runtime
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+# Commit the image was built from (set by CI; shown in the dashboard header).
+ARG GIT_SHA=""
+
+ENV OPS_GIT_SHA=${GIT_SHA} \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Seoul \
     OPS_DATA_DIR=/app/data \

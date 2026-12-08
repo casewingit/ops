@@ -103,6 +103,7 @@ def health() -> dict[str, Any]:
 def bootstrap(user: str = Depends(auth.require_access)) -> dict[str, Any]:
     return {
         "user": user,
+        "app_version": os.environ.get("OPS_GIT_SHA", "").strip()[:7],
         "auth": auth.auth_mode(),
         "projects": db.list_projects(),
         "connectors": connectors.connector_statuses(),
