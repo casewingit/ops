@@ -12,11 +12,37 @@ export interface StageTargets {
   target_exit_krw: number;
 }
 
+export type DeployMode = "home-deployer" | "manual" | "";
+export type SyncConnectorId = "health" | "deploys" | "travelpayouts" | "ga4" | "gsc";
+
+/** Scalar fields copied from the service's own /api/health response. */
+export interface HealthDetail {
+  status?: string;
+  ok?: boolean;
+  service?: string;
+  version?: string;
+  db?: string;
+  last_sync?: string;
+  last_status?: string;
+}
+
 export interface ProjectHealth {
   ok: boolean | null;
   status_code: number | null;
   latency_ms: number | null;
   checked_at: string | null;
+  detail: HealthDetail;
+}
+
+/** Latest home-deployer result, read from the repo's deploy issues. */
+export interface ProjectDeploy {
+  sha: string;
+  title: string;
+  deployed_at: string | null;
+  url: string;
+  failed_open: number | null;
+  checked_at: string | null;
+  error: string;
 }
 
 export interface Project {
@@ -30,8 +56,11 @@ export interface Project {
   ga4_property_id: string;
   gsc_site_url: string;
   travelpayouts_marker: string;
+  repo: string;
+  deploy_mode: DeployMode;
   stage_targets: StageTargets;
   health: ProjectHealth;
+  deploy: ProjectDeploy;
   created_at: string;
   updated_at: string;
 }
@@ -44,6 +73,8 @@ export interface ProjectMetrics {
   net_profit_krw: number;
   margin_pct: number;
   users_30d: number;
+  /** true: GA4 distinct visitors for the window; false: sum of daily users (counts repeat visitors again). */
+  users_30d_distinct: boolean;
   pageviews_30d: number;
   affiliate_clicks_30d: number;
   search_clicks_30d: number;
@@ -131,6 +162,7 @@ export interface MonthlySeriesPoint {
   cost_krw: number;
   net_profit_krw: number;
   users: number;
+  users_distinct: boolean;
 }
 
 export interface OverviewResponse {
@@ -201,6 +233,7 @@ export interface SyncRun {
 
 export interface BootstrapResponse {
   user: string;
+  app_version: string;
   auth: {
     cloudflare_access_enforced: boolean;
     allowed_email_count: number;

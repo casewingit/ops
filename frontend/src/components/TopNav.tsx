@@ -3,6 +3,7 @@ import type { TabId } from "../types";
 
 interface Props {
   user: string;
+  appVersion: string;
   accessEnforced: boolean;
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
@@ -18,6 +19,7 @@ const TABS: Array<{ id: TabId; label: string }> = [
 
 export function TopNav({
   user,
+  appVersion,
   accessEnforced,
   activeTab,
   onSelectTab,
@@ -35,6 +37,17 @@ export function TopNav({
           >
             Wingcraft Ops
           </button>
+          {appVersion && (
+            <a
+              href={`https://github.com/wingcraft-co/ops/commit/${appVersion}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="-ml-4 hidden font-mono text-[10px] text-slate-400 hover:text-slate-700 sm:inline"
+              title="지금 실행 중인 ops 커밋"
+            >
+              {appVersion}
+            </a>
+          )}
 
           <nav className="flex items-center gap-1" aria-label="메인 메뉴">
             {TABS.map(({ id, label }) => {

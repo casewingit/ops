@@ -13,10 +13,15 @@ interface Props {
 
 function HealthPill({ project }: { project: PortfolioProject }) {
   if (project.status === "paused") {
+    // 보류는 사업 우선순위 표시일 뿐이라, 서비스가 실제로 떠 있는지는 따로 보여 준다.
+    const live = project.health.ok;
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-        <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
-        보류
+      <span
+        className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"
+        title={`최근 점검: ${formatTimestampKst(project.health.checked_at)}`}
+      >
+        <span className={`h-1.5 w-1.5 rounded-full ${live === false ? "bg-rose-500" : "bg-slate-400"}`} />
+        보류{live === true ? " · 서비스 응답 정상" : live === false ? " · 응답 없음" : ""}
       </span>
     );
   }
@@ -48,6 +53,44 @@ function HealthPill({ project }: { project: PortfolioProject }) {
       미점검
     </span>
   );
+}
+
+function deployText(project: PortfolioProject): { text: string; tone: "ok" | "warn" | "muted"; href?: string; title?: string } {
+  const d = project.deploy;
+  if (project.deploy_mode === "manual") {
+    return { text: "수동 배포 (home-deployer 미적용)", tone: "muted" };
+  }
+  if (project.deploy_mode !== "home-deployer" || !project.repo) {
+    return { text: "배포 방식 확인 필요", tone: "muted" };
+  }
+  if (!d.checked_at) {
+    return { text: "동기화 후 표시", tone: "muted" };
+  }
+  if (d.error && !d.sha) {
+    return { text: "확인 실패 · 다음 동기화에서 재시도", tone: "warn", title: d.error };
+  }
+  if (!d.sha) {
+    return { text: "배포 이력 없음", tone: "muted" };
+  }
+  const failed = d.failed_open ?? 0;
+  return {
+    text: `${d.sha} · ${formatTimestampKst(d.deployed_at)}${failed > 0 ? ` · 실패 이슈 ${failed}건` : ""}`,
+    tone: failed > 0 ? "warn" : "ok",
+    href: d.url || undefined,
+    title: d.title,
+  };
+}
+
+function serviceText(project: PortfolioProject): string | null {
+  const h = project.health.detail || {};
+  const parts: string[] = [];
+  if (h.version) parts.push(`v${h.version}`);
+  if (h.db) parts.push(h.db === "connected" ? "DB 연결됨" : `DB ${h.db}`);
+  if (h.last_sync) {
+    const status = h.last_status === "success" ? "성공" : h.last_status || "";
+    parts.push(`데이터 수집 ${status} ${formatTimestampKst(h.last_sync)}`.replace(/\s+/g, " ").trim());
+  }
+  return parts.length ? parts.join(" · ") : null;
 }
 
 function nextGoal(project: PortfolioProject): { label: string; target: number; pct: number; splitReady: boolean } {
@@ -164,7 +207,7 @@ export function OverviewTab({
         </div>
 
         <div className="col-span-2 px-4 py-3.5 sm:col-span-1">
-          <div className="text-[11px] font-medium text-slate-500">30일 총 방문 · 검색</div>
+          <div className="text-[11px] font-medium text-slate-500">30일 방문자 합계 · 검색 클릭</div>
           <div className="mt-1 flex items-baseline gap-1.5 tabular-nums">
             <span className="text-lg font-bold text-slate-900">{formatNumber(s.users_30d)}명</span>
             <span className="text-[11px] text-slate-500">검색 {formatNumber(s.search_clicks_30d)}</span>
@@ -181,6 +224,8 @@ export function OverviewTab({
           const ga4Ok = hasGa4Global && Boolean(proj.ga4_property_id);
           const gscOk = hasGscGlobal && Boolean(proj.gsc_site_url);
           const tpOk = hasTpGlobal && Boolean(proj.travelpayouts_marker);
+          const deploy = deployText(proj);
+          const service = serviceText(proj);
 
           return (
             <article
@@ -214,11 +259,22 @@ export function OverviewTab({
                   </div>
                   <HealthPill project={proj} />
                 </div>
+                {proj.tagline && <p className="mt-2 text-xs leading-relaxed text-slate-600">{proj.tagline}</p>}
 
                 {/* Traffic Metrics */}
                 <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-3.5 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">30일 방문자</span>
+                    <span className="text-slate-500">
+                      30일 방문자
+                      {!m.users_30d_distinct && m.users_30d > 0 && (
+                        <span
+                          className="ml-1 text-[10px] text-amber-700"
+                          title="GA4 순방문자 수를 아직 받지 못해 일별 사용자 수를 더한 값입니다. 재방문자가 중복으로 셉니다."
+                        >
+                          (일별 합계)
+                        </span>
+                      )}
+                    </span>
                     <span className="font-semibold text-slate-900 tabular-nums">{formatNumber(m.users_30d)}명</span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -228,7 +284,9 @@ export function OverviewTab({
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">제휴 클릭 (CTR)</span>
+                    <span className="text-slate-500" title="제휴 클릭 수 ÷ 30일 방문자 수. 한 사람이 여러 번 누르면 100%를 넘을 수 있습니다.">
+                      제휴 클릭 (방문자 대비)
+                    </span>
                     <span className="font-semibold text-slate-900 tabular-nums">
                       {formatNumber(m.affiliate_clicks_30d)}회{" "}
                       <span className="font-normal text-slate-400">({m.ctr_pct.toFixed(1)}%)</span>
@@ -282,6 +340,52 @@ export function OverviewTab({
                         style={{ width: `${goal.pct}%` }}
                       />
                     </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Operations: deploy + service self-report */}
+              <div className="mt-3.5 space-y-1.5 border-t border-slate-100 pt-3.5 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="shrink-0 text-slate-500">최근 배포</span>
+                  {deploy.href ? (
+                    <a
+                      href={deploy.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={deploy.title}
+                      className={`truncate text-right font-medium tabular-nums hover:underline ${
+                        deploy.tone === "warn" ? "text-rose-600" : "text-slate-700"
+                      }`}
+                    >
+                      {deploy.text}
+                    </a>
+                  ) : (
+                    <span
+                      title={deploy.title}
+                      className={`truncate text-right ${deploy.tone === "warn" ? "text-rose-600" : "text-slate-500"}`}
+                    >
+                      {deploy.text}
+                    </span>
+                  )}
+                </div>
+                {service && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="shrink-0 text-slate-500">서비스 자체 점검</span>
+                    <span className="truncate text-right text-slate-700 tabular-nums">{service}</span>
+                  </div>
+                )}
+                {proj.repo && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="shrink-0 text-slate-500">저장소</span>
+                    <a
+                      href={`https://github.com/${proj.repo}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="truncate text-right font-mono text-[11px] text-slate-600 hover:text-slate-900"
+                    >
+                      {proj.repo}
+                    </a>
                   </div>
                 )}
               </div>
@@ -367,6 +471,7 @@ export function OverviewTab({
                   <td className="py-2.5 pl-5 pr-3 font-medium text-slate-700 tabular-nums">{row.month}</td>
                   <td className="py-2.5 px-3 text-right text-slate-600 tabular-nums">
                     {formatNumber(row.users)}명
+                    {!row.users_distinct && row.users > 0 && <span className="text-amber-700">*</span>}
                   </td>
                   <td className="py-2.5 px-3 text-right text-slate-900 tabular-nums">
                     {formatKrw(row.revenue_krw)}
@@ -390,6 +495,10 @@ export function OverviewTab({
             </tbody>
           </table>
         </div>
+        <p className="border-t border-slate-100 px-5 py-2.5 text-[11px] text-slate-500">
+          방문자는 GA4 월간 순방문자(activeUsers) 기준입니다. <span className="text-amber-700">*</span> 표시는 순방문자
+          값이 없어 일별 사용자 수를 더한 값으로, 재방문자가 중복으로 셉니다.
+        </p>
       </section>
     </div>
   );

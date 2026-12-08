@@ -39,12 +39,14 @@ DEFAULT_PROJECTS = [
         "ga4_property_id": "",
         "gsc_site_url": "sc-domain:wingcraft.co",
         "travelpayouts_marker": "815074",
+        "repo": "wingcraft-co/tripwiki",
+        "deploy_mode": "home-deployer",
         "stage_targets": DEFAULT_STAGE_TARGETS,
     },
     {
         "id": "mealwiki",
         "name": "밀위키 (MealWiki)",
-        "tagline": "밀프랩 예산 계산 · 쿠팡 단가 환산 · 밀키트 비교",
+        "tagline": "유명 브랜드와 같은 제조사 대체품 큐레이션 (식약처 공공데이터) · 밀프랩 계산기",
         "domain": "mealwiki.wingcraft.co",
         "health_url": "https://mealwiki.wingcraft.co/api/health",
         "status": "active",
@@ -52,12 +54,14 @@ DEFAULT_PROJECTS = [
         "ga4_property_id": "",
         "gsc_site_url": "sc-domain:wingcraft.co",
         "travelpayouts_marker": "",
+        "repo": "wingcraft-co/mealwiki",
+        "deploy_mode": "home-deployer",
         "stage_targets": DEFAULT_STAGE_TARGETS,
     },
     {
         "id": "urban-prep",
         "name": "어반프렙 (Urban Prep OS)",
-        "tagline": "도시 재난·생존 전략 대시보드 (현재 보류)",
+        "tagline": "전쟁·지진·대정전 등 도시 재난 생존 전략 OS 웹앱",
         "domain": "urbanprep.wingcraft.co",
         "health_url": "https://urbanprep.wingcraft.co/api/health",
         "status": "paused",
@@ -65,9 +69,34 @@ DEFAULT_PROJECTS = [
         "ga4_property_id": "",
         "gsc_site_url": "",
         "travelpayouts_marker": "",
+        # 비공개 저장소 · home-deployer 미적용(수동 docker compose 배포)
+        "repo": "wingcraft-co/urban-prep",
+        "deploy_mode": "manual",
         "stage_targets": DEFAULT_STAGE_TARGETS,
     },
 ]
+
+
+# Taglines that earlier versions seeded but that no longer match the live services.
+# Only rows still holding these exact strings are rewritten, so user edits are kept.
+STALE_SEED_TAGLINES = {
+    "mealwiki": ("밀프랩 예산 계산 · 쿠팡 단가 환산 · 밀키트 비교",),
+    "urban-prep": ("도시 재난·생존 전략 대시보드 (현재 보류)",),
+}
+
+# Columns added after the first release (name, SQL type + default).
+PROJECT_EXTRA_COLUMNS = (
+    ("repo", "TEXT NOT NULL DEFAULT ''"),
+    ("deploy_mode", "TEXT NOT NULL DEFAULT ''"),
+    ("last_health_detail_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("last_deploy_sha", "TEXT NOT NULL DEFAULT ''"),
+    ("last_deploy_title", "TEXT NOT NULL DEFAULT ''"),
+    ("last_deploy_at", "TEXT"),
+    ("last_deploy_url", "TEXT NOT NULL DEFAULT ''"),
+    ("deploy_failed_open", "INTEGER"),
+    ("deploy_checked_at", "TEXT"),
+    ("deploy_error", "TEXT NOT NULL DEFAULT ''"),
+)
 
 
 def db_path() -> Path:
@@ -198,6 +227,18 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_time_date_project
                 ON time_entries (date, project_id);
 
+            -- Distinct GA4 activeUsers for a whole period ('30d' window or 'YYYY-MM').
+            -- Summing daily activeUsers counts a returning visitor once per day, so it overstates visitors.
+            CREATE TABLE IF NOT EXISTS ga4_period_users (
+                project_id TEXT NOT NULL,
+                period TEXT NOT NULL,
+                active_users INTEGER NOT NULL DEFAULT 0,
+                start_date TEXT NOT NULL DEFAULT '',
+                end_date TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, period)
+            );
+
             CREATE TABLE IF NOT EXISTS sync_runs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 connector TEXT NOT NULL,
@@ -241,6 +282,42 @@ def init_db() -> None:
                     ),
                 )
 
+        _migrate_projects(conn)
+
+
+def _migrate_projects(conn: sqlite3.Connection) -> None:
+    """Add new columns and correct stale seed values without touching user-edited fields."""
+    existing_cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()}
+    for name, ddl in PROJECT_EXTRA_COLUMNS:
+        if name not in existing_cols:
+            conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {ddl}")
+
+    defaults = {p["id"]: p for p in DEFAULT_PROJECTS}
+    for project_id, stale in STALE_SEED_TAGLINES.items():
+        seed = defaults[project_id]
+        for old in stale:
+            conn.execute(
+                "UPDATE projects SET tagline = ? WHERE id = ? AND tagline = ?",
+                (seed["tagline"], project_id, old),
+            )
+    for project_id, seed in defaults.items():
+        conn.execute(
+            "UPDATE projects SET repo = ? WHERE id = ? AND repo = ''",
+            (seed["repo"], project_id),
+        )
+        conn.execute(
+            "UPDATE projects SET deploy_mode = ? WHERE id = ? AND deploy_mode = ''",
+            (seed["deploy_mode"], project_id),
+        )
+
+
+def _load_json_dict(raw: str | None) -> dict[str, Any]:
+    try:
+        value = json.loads(raw or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
 
 def _deserialize_project(row: sqlite3.Row) -> dict[str, Any]:
     targets = dict(DEFAULT_STAGE_TARGETS)
@@ -260,11 +337,23 @@ def _deserialize_project(row: sqlite3.Row) -> dict[str, Any]:
         "gsc_site_url": row["gsc_site_url"],
         "travelpayouts_marker": row["travelpayouts_marker"],
         "stage_targets": targets,
+        "repo": row["repo"],
+        "deploy_mode": row["deploy_mode"],
         "health": {
             "ok": None if row["last_health_ok"] is None else bool(row["last_health_ok"]),
             "status_code": row["last_health_code"],
             "latency_ms": row["last_health_ms"],
             "checked_at": row["last_health_at"],
+            "detail": _load_json_dict(row["last_health_detail_json"]),
+        },
+        "deploy": {
+            "sha": row["last_deploy_sha"],
+            "title": row["last_deploy_title"],
+            "deployed_at": row["last_deploy_at"],
+            "url": row["last_deploy_url"],
+            "failed_open": row["deploy_failed_open"],
+            "checked_at": row["deploy_checked_at"],
+            "error": row["deploy_error"],
         },
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -296,8 +385,9 @@ def create_project(payload: dict[str, Any]) -> dict[str, Any]:
             INSERT INTO projects (
                 id, name, tagline, domain, health_url, status, accent_color,
                 ga4_property_id, gsc_site_url, travelpayouts_marker,
+                repo, deploy_mode,
                 stage_targets_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 payload["id"],
@@ -310,6 +400,8 @@ def create_project(payload: dict[str, Any]) -> dict[str, Any]:
                 payload.get("ga4_property_id", ""),
                 payload.get("gsc_site_url", ""),
                 payload.get("travelpayouts_marker", ""),
+                payload.get("repo", ""),
+                payload.get("deploy_mode", ""),
                 json.dumps(payload.get("stage_targets") or DEFAULT_STAGE_TARGETS, ensure_ascii=False),
                 ts,
                 ts,
@@ -336,6 +428,8 @@ def update_project(project_id: str, updates: dict[str, Any]) -> dict[str, Any] |
         "ga4_property_id",
         "gsc_site_url",
         "travelpayouts_marker",
+        "repo",
+        "deploy_mode",
     )
     for key in scalar_keys:
         if key in updates and updates[key] is not None:
@@ -360,6 +454,7 @@ def update_project_health(
     ok: bool,
     status_code: int | None,
     latency_ms: int | None,
+    detail: dict[str, Any] | None = None,
 ) -> None:
     with get_conn() as conn:
         conn.execute(
@@ -368,11 +463,82 @@ def update_project_health(
                SET last_health_ok = ?,
                    last_health_code = ?,
                    last_health_ms = ?,
-                   last_health_at = ?
+                   last_health_at = ?,
+                   last_health_detail_json = ?
              WHERE id = ?
             """,
-            (1 if ok else 0, status_code, latency_ms, now_iso(), project_id),
+            (
+                1 if ok else 0,
+                status_code,
+                latency_ms,
+                now_iso(),
+                json.dumps(detail or {}, ensure_ascii=False),
+                project_id,
+            ),
         )
+
+
+def update_project_deploy(
+    project_id: str,
+    *,
+    sha: str = "",
+    title: str = "",
+    deployed_at: str | None = None,
+    url: str = "",
+    failed_open: int | None = None,
+    error: str = "",
+) -> None:
+    with get_conn() as conn:
+        if error:
+            # Keep the last known deploy; only record that this check failed.
+            conn.execute(
+                "UPDATE projects SET deploy_error = ?, deploy_checked_at = ? WHERE id = ?",
+                (error[:200], now_iso(), project_id),
+            )
+            return
+        conn.execute(
+            """
+            UPDATE projects
+               SET last_deploy_sha = ?, last_deploy_title = ?, last_deploy_at = ?,
+                   last_deploy_url = ?, deploy_failed_open = ?, deploy_checked_at = ?, deploy_error = ''
+             WHERE id = ?
+            """,
+            (sha, title[:200], deployed_at, url, failed_open, now_iso(), project_id),
+        )
+
+
+def upsert_period_users(
+    *, project_id: str, period: str, active_users: int, start_date: str, end_date: str
+) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO ga4_period_users (project_id, period, active_users, start_date, end_date, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, period) DO UPDATE SET
+                active_users = excluded.active_users,
+                start_date = excluded.start_date,
+                end_date = excluded.end_date,
+                updated_at = excluded.updated_at
+            """,
+            (project_id, period, int(active_users), start_date, end_date, now_iso()),
+        )
+
+
+def _period_users(conn: sqlite3.Connection, project_id: str | None, period: str) -> int | None:
+    """Distinct GA4 users for a period (summed across projects when project_id is None)."""
+    if project_id is None:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(active_users), 0) AS total FROM ga4_period_users WHERE period = ?",
+            (period,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(active_users), 0) AS total FROM ga4_period_users "
+            "WHERE period = ? AND project_id = ?",
+            (period, project_id),
+        ).fetchone()
+    return int(row["total"]) if row["n"] else None
 
 
 def insert_revenue(entry: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -764,7 +930,8 @@ def _project_month_stats(
     revenue_krw = int(rev["total_krw"])
     cost_krw = int(cost["total_krw"])
     net_profit_krw = revenue_krw - cost_krw
-    users_30d = int(traffic["users"])
+    distinct_users = _period_users(conn, project_id, "30d")
+    users_30d = distinct_users if distinct_users is not None else int(traffic["users"])
     pageviews_30d = int(traffic["pageviews"])
     affiliate_clicks_30d = max(int(traffic["web_clicks"]), int(traffic["tp_clicks"]), int(rev["rev_clicks"]))
     ctr_pct = round((affiliate_clicks_30d / users_30d) * 100.0, 2) if users_30d > 0 else 0.0
@@ -779,6 +946,8 @@ def _project_month_stats(
         "net_profit_krw": net_profit_krw,
         "margin_pct": round((net_profit_krw / revenue_krw) * 100.0, 1) if revenue_krw > 0 else 0.0,
         "users_30d": users_30d,
+        # True: GA4 distinct activeUsers for the 30-day window. False: sum of daily users (overcounts repeat visitors).
+        "users_30d_distinct": distinct_users is not None,
         "pageviews_30d": pageviews_30d,
         "affiliate_clicks_30d": affiliate_clicks_30d,
         "search_clicks_30d": int(traffic["search_clicks"]),
@@ -799,7 +968,13 @@ def _classify_subsidiary(proj: dict[str, Any], stats: dict[str, Any], stage: dic
     ctr = stats["ctr_pct"]
     t = proj["stage_targets"]
     high_traffic = users >= max(1, t["short_mau"])
-    high_efficiency = stage["domain_split_ready"] or net >= max(1, t["short_profit_krw"]) or (users > 0 and ctr >= 6.0)
+    # Clicks alone are not conversions: efficiency needs actual revenue, not just a high click rate.
+    has_revenue = stats["revenue_krw"] > 0
+    high_efficiency = (
+        stage["domain_split_ready"]
+        or net >= max(1, t["short_profit_krw"])
+        or (has_revenue and users > 0 and ctr >= 6.0)
+    )
 
     if stage["domain_split_ready"]:
         return "star", "독립 도메인 이전 · pSEO 스케일업"
@@ -950,10 +1125,13 @@ def _direction_hint(
     if progress >= 2:
         return "도메인 분리 실행 · 단독 매각 가능한 구조로 독립"
     if users > 0 and stats["revenue_krw"] == 0:
+        clicks = stats["affiliate_clicks_30d"]
+        if clicks > 0:
+            return f"제휴 클릭 {clicks:,}회 · 아직 확정 수익 없음, 클릭이 몰리는 오퍼의 예약·구매 전환 확인"
         return "방문은 있음 · 상위 페이지에 첫 제휴 CTA 배치"
     if users >= max(1, t["short_mau"]) and ctr < 3.0:
         return "유입은 충분 · CTA 위치와 고단가 제휴로 전환율 올리기"
-    if users < max(1, t["short_mau"]) and (ctr >= 6.0 or stats["revenue_krw"] > 0):
+    if users < max(1, t["short_mau"]) and stats["revenue_krw"] > 0:
         return "전환은 검증됨 · SEO 페이지를 늘려 유입 키우기"
     return "유입과 전환을 함께 · 상위 페이지 제휴 배치 점검"
 
@@ -1274,6 +1452,9 @@ def build_overview(project_filter: str = "all", months: int = 6) -> dict[str, An
                         (project_filter, ym),
                     ).fetchone()[0]
                 )
+            month_distinct = _period_users(conn, None if project_filter == "all" else project_filter, ym)
+            if month_distinct is not None:
+                m_users = month_distinct
             monthly_series.append(
                 {
                     "month": ym,
@@ -1281,6 +1462,7 @@ def build_overview(project_filter: str = "all", months: int = 6) -> dict[str, An
                     "cost_krw": m_cost,
                     "net_profit_krw": m_rev - m_cost,
                     "users": m_users,
+                    "users_distinct": month_distinct is not None,
                 }
             )
 
@@ -1466,13 +1648,29 @@ def _build_insights(
             }
         )
     else:
-        rem_profit = max(0, stage_targets["domain_split_profit_krw"] - max(0, scope_net))
-        rem_mau = max(0, stage_targets["domain_split_mau"] - scope_users)
+        active = [p for p in portfolio if p["status"] == "active"]
+        if scope == "all" and active:
+            # The gate is per project (도메인 분리는 프로젝트 단위), so summing targets across projects is misleading.
+            def _gap(p: dict[str, Any]) -> tuple[int, int]:
+                t = p["stage_targets"]
+                return (
+                    max(0, t["domain_split_profit_krw"] - max(0, p["metrics"]["net_profit_krw"])),
+                    max(0, t["domain_split_mau"] - p["metrics"]["users_30d"]),
+                )
+
+            closest = min(active, key=lambda p: min(_gap(p)[0] / max(1, p["stage_targets"]["domain_split_profit_krw"]),
+                                                    _gap(p)[1] / max(1, p["stage_targets"]["domain_split_mau"])))
+            rem_profit, rem_mau = _gap(closest)
+            who = f"{_short_name(closest)}: "
+        else:
+            rem_profit = max(0, stage_targets["domain_split_profit_krw"] - max(0, scope_net))
+            rem_mau = max(0, stage_targets["domain_split_mau"] - scope_users)
+            who = ""
         items.append(
             {
                 "tone": "info",
                 "tag": "도메인 분리까지",
-                "headline": f"월 순이익 ₩{rem_profit:,} 또는 30일 방문자 {rem_mau:,}명 남았습니다",
+                "headline": f"{who}월 순이익 ₩{rem_profit:,} 또는 30일 방문자 {rem_mau:,}명 남았습니다",
                 "action": "지금은 도메인 분리보다 검색 유입(SEO)과 고단가 제휴 전환에 집중할 구간입니다.",
             }
         )

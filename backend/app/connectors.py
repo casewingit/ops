@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -20,6 +21,17 @@ logger = logging.getLogger("ops.connectors")
 
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 TRAVELPAYOUTS_STATS_URL = "https://api.travelpayouts.com/statistics/v1/execute_query"
+GITHUB_API = "https://api.github.com"
+
+# GA4 event names each service sends when a visitor clicks an affiliate link.
+# trip: frontend/src/utils/analytics.ts → "affiliate_outbound_click"
+# mealwiki: frontend/src/api.ts → "click_coupang_link"
+AFFILIATE_CLICK_EVENTS = ("affiliate_outbound_click", "click_coupang_link")
+
+# Scalar keys copied from each service's /api/health body (anything else is ignored).
+HEALTH_DETAIL_KEYS = ("status", "ok", "service", "version", "db", "last_sync", "last_status")
+
+DEPLOY_TITLE_RE = re.compile(r"^배포 성공:\s*([0-9a-f]{7,40})\s*(.*)$")
 
 
 def _load_google_service_account() -> dict[str, Any] | None:
@@ -49,6 +61,7 @@ def connector_statuses() -> list[dict[str, Any]]:
     ga4_configured = [p["id"] for p in projects if p["ga4_property_id"]]
     gsc_configured = [p["id"] for p in projects if p["gsc_site_url"]]
     health_configured = [p["id"] for p in projects if p["health_url"]]
+    deploy_projects = [p["id"] for p in projects if p.get("repo") and p.get("deploy_mode") == "home-deployer"]
 
     return [
         {
@@ -72,7 +85,7 @@ def connector_statuses() -> list[dict[str, Any]]:
             "name": "Google Analytics 4 (GA4)",
             "configured": has_google_sa and bool(ga4_configured),
             "mode": "auto_api",
-            "description": "서비스 계정 JSON + 프로젝트별 GA4 속성 ID로 방문자·PV·제휴 클릭·페이지별 성과를 수집합니다.",
+            "description": "서비스 계정 JSON + 프로젝트별 GA4 속성 ID로 30일 순방문자·PV·제휴 클릭(affiliate_outbound_click, click_coupang_link)·페이지별 성과를 수집합니다.",
             "projects": ga4_configured,
             "missing_hint": None
             if (has_google_sa and ga4_configured)
@@ -88,6 +101,14 @@ def connector_statuses() -> list[dict[str, Any]]:
             "missing_hint": None
             if (has_google_sa and gsc_configured)
             else ("GOOGLE_SERVICE_ACCOUNT_FILE(또는 JSON) 미설정" if not has_google_sa else "프로젝트별 GSC 속성 URL 미입력"),
+        },
+        {
+            "id": "deploys",
+            "name": "배포 이력 (home-deployer)",
+            "configured": bool(deploy_projects),
+            "mode": "auto_api",
+            "description": "home-deployer가 각 저장소에 남기는 deploy:success / deploy:failed 이슈로 최근 배포 커밋과 열린 실패 건수를 확인합니다.",
+            "projects": deploy_projects,
         },
         {
             "id": "coupang_csv",
@@ -111,6 +132,22 @@ def _default_fx_to_krw(currency: str) -> float:
         "GBP": float(os.getenv("OPS_FX_GBP_KRW", "1780")),
     }
     return defaults.get(cur, defaults["USD"])
+
+
+def _health_detail(resp: httpx.Response) -> dict[str, Any]:
+    """Keep a few known scalar fields from a service's health JSON (e.g. trip's last data sync)."""
+    try:
+        body = resp.json()
+    except (ValueError, json.JSONDecodeError):
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    detail: dict[str, Any] = {}
+    for key in HEALTH_DETAIL_KEYS:
+        val = body.get(key)
+        if isinstance(val, (str, int, float, bool)) and not (isinstance(val, str) and len(val) > 80):
+            detail[key] = val
+    return detail
 
 
 async def sync_health(client: httpx.AsyncClient | None = None) -> dict[str, Any]:
@@ -138,7 +175,13 @@ async def sync_health(client: httpx.AsyncClient | None = None) -> dict[str, Any]
                 ok = 200 <= resp.status_code < 400
                 if ok:
                     healthy += 1
-                db.update_project_health(proj["id"], ok=ok, status_code=resp.status_code, latency_ms=ms)
+                db.update_project_health(
+                    proj["id"],
+                    ok=ok,
+                    status_code=resp.status_code,
+                    latency_ms=ms,
+                    detail=_health_detail(resp),
+                )
             except Exception as exc:
                 ms = int(round((time.monotonic() - t0) * 1000))
                 logger.info("Health check failed for %s: %s", proj["id"], exc)
@@ -388,28 +431,26 @@ async def sync_ga4(days: int = 30, client: httpx.AsyncClient | None = None) -> d
             resp.raise_for_status()
             daily_clicks_map: dict[str, int] = {}
 
-            # 2) Daily affiliate_outbound_click event counts
+            # 2) Daily affiliate click event counts (trip and mealwiki use different event names)
             ev_resp = await client.post(
                 url,
                 headers=headers,
                 json={
                     "dateRanges": [{"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}],
-                    "dimensions": [{"name": "date"}],
+                    "dimensions": [{"name": "date"}, {"name": "eventName"}],
                     "metrics": [{"name": "eventCount"}],
-                    "dimensionFilter": {
-                        "filter": {
-                            "fieldName": "eventName",
-                            "stringFilter": {"value": "affiliate_outbound_click"},
-                        }
-                    },
+                    "limit": 10000,
                 },
             )
             if ev_resp.status_code == 200:
                 for row in ev_resp.json().get("rows") or []:
                     raw_d = row["dimensionValues"][0]["value"]
-                    if len(raw_d) == 8:
+                    event_name = row["dimensionValues"][1]["value"]
+                    if len(raw_d) == 8 and event_name in AFFILIATE_CLICK_EVENTS:
                         d_iso = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}"
-                        daily_clicks_map[d_iso] = int(float(row["metricValues"][0]["value"]))
+                        daily_clicks_map[d_iso] = daily_clicks_map.get(d_iso, 0) + int(
+                            float(row["metricValues"][0]["value"])
+                        )
 
             for row in resp.json().get("rows") or []:
                 raw_d = row["dimensionValues"][0]["value"]
@@ -430,7 +471,11 @@ async def sync_ga4(days: int = 30, client: httpx.AsyncClient | None = None) -> d
                 )
                 total_rows += 1
 
-            # 3) Top pages (city/menu breakdown)
+            # 3) Distinct visitors: whole 30-day window, and each of the last 6 calendar months.
+            #    (activeUsers is a distinct count; summing the daily rows above counts repeat visitors again.)
+            await _sync_ga4_period_users(client, url, headers, proj["id"], start_date, end_date)
+
+            # 4) Top pages (city/menu breakdown)
             page_resp = await client.post(
                 url,
                 headers=headers,
@@ -474,6 +519,156 @@ async def sync_ga4(days: int = 30, client: httpx.AsyncClient | None = None) -> d
     finally:
         if own_client and client is not None:
             await client.aclose()
+
+
+def _month_start(anchor: date, months_back: int) -> date:
+    year, month = anchor.year, anchor.month - months_back
+    while month <= 0:
+        month += 12
+        year -= 1
+    return date(year, month, 1)
+
+
+async def _sync_ga4_period_users(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    project_id: str,
+    start_date: date,
+    end_date: date,
+) -> None:
+    total_resp = await client.post(
+        url,
+        headers=headers,
+        json={
+            "dateRanges": [{"startDate": start_date.isoformat(), "endDate": end_date.isoformat()}],
+            "metrics": [{"name": "activeUsers"}],
+        },
+    )
+    if total_resp.status_code == 200:
+        rows = total_resp.json().get("rows") or []
+        value = int(float(rows[0]["metricValues"][0]["value"])) if rows else 0
+        db.upsert_period_users(
+            project_id=project_id,
+            period="30d",
+            active_users=value,
+            start_date=start_date.isoformat(),
+            end_date=end_date.isoformat(),
+        )
+
+    month_start = _month_start(end_date, 5)
+    month_resp = await client.post(
+        url,
+        headers=headers,
+        json={
+            "dateRanges": [{"startDate": month_start.isoformat(), "endDate": end_date.isoformat()}],
+            "dimensions": [{"name": "yearMonth"}],
+            "metrics": [{"name": "activeUsers"}],
+        },
+    )
+    if month_resp.status_code == 200:
+        for row in month_resp.json().get("rows") or []:
+            ym = row["dimensionValues"][0]["value"]
+            if len(ym) != 6:
+                continue
+            db.upsert_period_users(
+                project_id=project_id,
+                period=f"{ym[:4]}-{ym[4:]}",
+                active_users=int(float(row["metricValues"][0]["value"])),
+                start_date=month_start.isoformat(),
+                end_date=end_date.isoformat(),
+            )
+
+
+async def sync_deploys(client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+    """Latest home-deployer result per project, read from the deploy issues it files on GitHub."""
+    started = db.now_iso()
+    projects = [
+        p for p in db.list_projects() if p.get("repo") and p.get("deploy_mode") == "home-deployer"
+    ]
+    if not projects:
+        return db.record_sync_run(
+            connector="deploys",
+            project_id="all",
+            status="skipped",
+            records_synced=0,
+            message="home-deployer 저장소가 등록된 프로젝트 없음",
+            started_at=started,
+        )
+
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    token = os.getenv("OPS_GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    own_client = client is None
+    if own_client:
+        client = httpx.AsyncClient(timeout=15.0)
+    ok_count = 0
+    errors: list[str] = []
+    try:
+        assert client is not None
+        for proj in projects:
+            repo = proj["repo"].strip()
+            base = f"{GITHUB_API}/repos/{repo}/issues"
+            try:
+                success = await client.get(
+                    base,
+                    headers=headers,
+                    params={
+                        "labels": "deploy:success",
+                        "state": "all",
+                        "sort": "created",
+                        "direction": "desc",
+                        "per_page": 1,
+                    },
+                )
+                success.raise_for_status()
+                failed = await client.get(
+                    base,
+                    headers=headers,
+                    params={"labels": "deploy:failed", "state": "open", "per_page": 100},
+                )
+                failed.raise_for_status()
+            except Exception as exc:
+                errors.append(f"{proj['id']}: {exc.__class__.__name__}")
+                db.update_project_deploy(proj["id"], error=f"GitHub 조회 실패 ({exc.__class__.__name__})")
+                continue
+
+            latest = (success.json() or [None])[0]
+            sha = title = url = ""
+            deployed_at = None
+            if latest:
+                raw_title = str(latest.get("title") or "")
+                match = DEPLOY_TITLE_RE.match(raw_title)
+                sha = match.group(1)[:7] if match else ""
+                title = match.group(2).strip() if match else raw_title
+                url = str(latest.get("html_url") or "")
+                deployed_at = latest.get("created_at")
+            db.update_project_deploy(
+                proj["id"],
+                sha=sha,
+                title=title,
+                deployed_at=deployed_at,
+                url=url,
+                failed_open=len(failed.json() or []),
+            )
+            ok_count += 1
+    finally:
+        if own_client and client is not None:
+            await client.aclose()
+
+    msg = f"{len(projects)}개 저장소 중 {ok_count}개 확인"
+    if errors:
+        msg += " · 실패: " + ", ".join(errors)
+    return db.record_sync_run(
+        connector="deploys",
+        project_id="all",
+        status="ok" if not errors else ("error" if ok_count == 0 else "ok"),
+        records_synced=ok_count,
+        message=msg,
+        started_at=started,
+    )
 
 
 async def sync_gsc(days: int = 30, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
@@ -568,7 +763,7 @@ async def run_sync(
     *,
     days: int = 30,
 ) -> list[dict[str, Any]]:
-    targets = selected or ["health", "travelpayouts", "ga4", "gsc"]
+    targets = selected or ["health", "deploys", "travelpayouts", "ga4", "gsc"]
     results: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         for name in targets:
@@ -580,4 +775,6 @@ async def run_sync(
                 results.append(await sync_ga4(days=days, client=client))
             elif name == "gsc":
                 results.append(await sync_gsc(days=days, client=client))
+            elif name == "deploys":
+                results.append(await sync_deploys(client=client))
     return results
