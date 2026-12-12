@@ -11,7 +11,7 @@ def test_bootstrap_seeds_all_projects(client):
     assert resp.status_code == 200
     body = resp.json()
     ids = [p["id"] for p in body["projects"]]
-    assert ids == ["trip", "mealwiki", "urban-prep"]
+    assert ids == ["trip", "mealwiki", "localseat"]
     assert body["auth"]["cloudflare_access_enforced"] is False
 
 
@@ -274,8 +274,10 @@ def test_track_progress_cmgr_and_eta(client):
     assert trip_track["direction_hint"].startswith("GA4")
 
     # Paused project is shown as an idle line
-    urban_track = next(p for p in ov["portfolio"] if p["id"] == "urban-prep")["track"]
-    assert urban_track["eta_label"] == "운휴"
+    db.update_project("localseat", {"status": "paused"})
+    ov = client.get("/api/overview").json()
+    paused_track = next(p for p in ov["portfolio"] if p["id"] == "localseat")["track"]
+    assert paused_track["eta_label"] == "운휴"
 
 
 def test_track_needs_two_months_of_data(client):

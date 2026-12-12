@@ -84,7 +84,10 @@ function deployText(project: PortfolioProject): { text: string; tone: "ok" | "wa
 function serviceText(project: PortfolioProject): string | null {
   const h = project.health.detail || {};
   const parts: string[] = [];
-  if (h.version) parts.push(`v${h.version}`);
+  if (h.version) {
+    // localseat reports its full commit SHA as version; show it like a git short hash.
+    parts.push(/^[0-9a-f]{40}$/.test(h.version) ? h.version.slice(0, 7) : `v${h.version}`);
+  }
   if (h.db) parts.push(h.db === "connected" ? "DB 연결됨" : `DB ${h.db}`);
   if (h.last_sync) {
     const status = h.last_status === "success" ? "성공" : h.last_status || "";

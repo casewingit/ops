@@ -59,19 +59,18 @@ DEFAULT_PROJECTS = [
         "stage_targets": DEFAULT_STAGE_TARGETS,
     },
     {
-        "id": "urban-prep",
-        "name": "어반프렙 (Urban Prep OS)",
-        "tagline": "전쟁·지진·대정전 등 도시 재난 생존 전략 OS 웹앱",
-        "domain": "urbanprep.wingcraft.co",
-        "health_url": "https://urbanprep.wingcraft.co/api/health",
-        "status": "paused",
-        "accent_color": "#d97706",
+        "id": "localseat",
+        "name": "LocalsEat (로컬 식당)",
+        "tagline": "치앙마이 로컬 식당 · 내 숙소·현재 위치 기준, 현지인이 가는 식당",
+        "domain": "localseat.wingcraft.co",
+        "health_url": "https://localseat.wingcraft.co/api/health",
+        "status": "active",
+        "accent_color": "#e11d48",
         "ga4_property_id": "",
-        "gsc_site_url": "",
+        "gsc_site_url": "sc-domain:wingcraft.co",
         "travelpayouts_marker": "",
-        # 비공개 저장소 · home-deployer 미적용(수동 docker compose 배포)
-        "repo": "wingcraft-co/urban-prep",
-        "deploy_mode": "manual",
+        "repo": "wingcraft-co/localseat",
+        "deploy_mode": "home-deployer",
         "stage_targets": DEFAULT_STAGE_TARGETS,
     },
 ]
@@ -81,8 +80,11 @@ DEFAULT_PROJECTS = [
 # Only rows still holding these exact strings are rewritten, so user edits are kept.
 STALE_SEED_TAGLINES = {
     "mealwiki": ("밀프랩 예산 계산 · 쿠팡 단가 환산 · 밀키트 비교",),
-    "urban-prep": ("도시 재난·생존 전략 대시보드 (현재 보류)",),
 }
+
+# One-time data changes, applied in order and recorded in PRAGMA user_version.
+# 1 (2026-12-12, 사용자 요청): urban-prep을 대시보드에서 제외(archived, 기록은 보존), localseat 추가.
+SCHEMA_DATA_VERSION = 1
 
 # Columns added after the first release (name, SQL type + default).
 PROJECT_EXTRA_COLUMNS = (
@@ -254,35 +256,56 @@ def init_db() -> None:
 
         # Seed default projects only if table is empty.
         count = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
-        if count == 0:
-            ts = now_iso()
-            for proj in DEFAULT_PROJECTS:
-                conn.execute(
-                    """
-                    INSERT INTO projects (
-                        id, name, tagline, domain, health_url, status, accent_color,
-                        ga4_property_id, gsc_site_url, travelpayouts_marker,
-                        stage_targets_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        proj["id"],
-                        proj["name"],
-                        proj["tagline"],
-                        proj["domain"],
-                        proj["health_url"],
-                        proj["status"],
-                        proj["accent_color"],
-                        os.getenv(f"GA4_PROPERTY_{proj['id'].upper().replace('-', '_')}", proj["ga4_property_id"]),
-                        os.getenv(f"GSC_SITE_{proj['id'].upper().replace('-', '_')}", proj["gsc_site_url"]),
-                        proj["travelpayouts_marker"],
-                        json.dumps(proj["stage_targets"], ensure_ascii=False),
-                        ts,
-                        ts,
-                    ),
-                )
-
         _migrate_projects(conn)
+        if count == 0:
+            for proj in DEFAULT_PROJECTS:
+                _insert_seed_project(conn, proj)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_DATA_VERSION}")
+        _apply_data_versions(conn)
+
+
+def _insert_seed_project(conn: sqlite3.Connection, proj: dict[str, Any]) -> None:
+    ts = now_iso()
+    pid_env = proj["id"].upper().replace("-", "_")
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO projects (
+            id, name, tagline, domain, health_url, status, accent_color,
+            ga4_property_id, gsc_site_url, travelpayouts_marker, repo, deploy_mode,
+            stage_targets_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            proj["id"],
+            proj["name"],
+            proj["tagline"],
+            proj["domain"],
+            proj["health_url"],
+            proj["status"],
+            proj["accent_color"],
+            os.getenv(f"GA4_PROPERTY_{pid_env}", proj["ga4_property_id"]),
+            os.getenv(f"GSC_SITE_{pid_env}", proj["gsc_site_url"]),
+            proj["travelpayouts_marker"],
+            proj["repo"],
+            proj["deploy_mode"],
+            json.dumps(proj["stage_targets"], ensure_ascii=False),
+            ts,
+            ts,
+        ),
+    )
+
+
+def _apply_data_versions(conn: sqlite3.Connection) -> None:
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version < 1:
+        conn.execute(
+            "UPDATE projects SET status = 'archived', updated_at = ? WHERE id = 'urban-prep'",
+            (now_iso(),),
+        )
+        seed = next(p for p in DEFAULT_PROJECTS if p["id"] == "localseat")
+        _insert_seed_project(conn, seed)
+        version = 1
+    conn.execute(f"PRAGMA user_version = {version}")
 
 
 def _migrate_projects(conn: sqlite3.Connection) -> None:
@@ -360,11 +383,14 @@ def _deserialize_project(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def list_projects() -> list[dict[str, Any]]:
+def list_projects(*, include_archived: bool = True) -> list[dict[str, Any]]:
+    """All projects. Archived ones are only for the settings screen (to restore them):
+    the overview and every connector call this with include_archived=False."""
+    where = "" if include_archived else "WHERE status != 'archived'"
     with get_conn() as conn:
         rows = conn.execute(
-            """
-            SELECT * FROM projects
+            f"""
+            SELECT * FROM projects {where}
             ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, created_at ASC
             """
         ).fetchall()
@@ -1321,7 +1347,7 @@ def build_overview(project_filter: str = "all", months: int = 6) -> dict[str, An
     last_30d_start = (anchor - timedelta(days=29)).isoformat()
     month_list = _recent_months(months, anchor)
     track_months = _recent_months(6, anchor)
-    projects = list_projects()
+    projects = list_projects(include_archived=False)
 
     with get_conn() as conn:
         # 1. All projects (always returned so every track is visible on the map)

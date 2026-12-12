@@ -72,7 +72,7 @@ function ProjectEditorCard({ project, onSaved }: { project: Project; onSaved: ()
         >
           <option value="active">운영 중 (Active)</option>
           <option value="paused">보류 (Paused)</option>
-          <option value="archived">종료 (Archived)</option>
+          <option value="archived">제외 (현황·동기화에서 숨김)</option>
         </select>
       </div>
 
