@@ -13,16 +13,15 @@ from app import connectors, db
 def test_stale_seed_taglines_are_corrected_but_user_edits_kept(client):
     with db.get_conn() as conn:
         conn.execute("UPDATE projects SET tagline = ? WHERE id = 'mealwiki'", ("밀프랩 예산 계산 · 쿠팡 단가 환산 · 밀키트 비교",))
-        conn.execute("UPDATE projects SET tagline = ? WHERE id = 'urban-prep'", ("직접 고친 설명",))
+        conn.execute("UPDATE projects SET tagline = ? WHERE id = 'localseat'", ("직접 고친 설명",))
         conn.execute("UPDATE projects SET repo = '', deploy_mode = '' WHERE id = 'trip'")
     db.init_db()
     meal = db.get_project("mealwiki")
     assert "같은 제조사 대체품" in meal["tagline"]
-    assert db.get_project("urban-prep")["tagline"] == "직접 고친 설명"
+    assert db.get_project("localseat")["tagline"] == "직접 고친 설명"
     trip = db.get_project("trip")
     assert trip["repo"] == "wingcraft-co/tripwiki"
     assert trip["deploy_mode"] == "home-deployer"
-    assert db.get_project("urban-prep")["deploy_mode"] == "manual"
 
 
 def test_distinct_ga4_users_preferred_over_daily_sum(client):
@@ -121,12 +120,13 @@ def test_ga4_counts_both_affiliate_event_names_and_stores_distinct_users(client,
 
 def test_sync_deploys_reads_home_deployer_issues(client):
     calls: list[str] = []
+    db.update_project("localseat", {"deploy_mode": "manual"})
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
         assert request.url.host == "api.github.com"
         labels = request.url.params.get("labels")
-        if "urban-prep" in request.url.path:
+        if "localseat" in request.url.path:
             return httpx.Response(404, json={"message": "Not Found"})
         if labels == "deploy:success":
             return httpx.Response(
@@ -149,14 +149,14 @@ def test_sync_deploys_reads_home_deployer_issues(client):
 
     result = asyncio.run(run())
     assert result["status"] == "ok"
-    assert result["records_synced"] == 2  # urban-prep is manual → not queried
-    assert not any("urban-prep" in u for u in calls)
+    assert result["records_synced"] == 2  # localseat set to manual here → not queried
+    assert not any("localseat" in u for u in calls)
     trip = db.get_project("trip")
     assert trip["deploy"]["sha"] == "85469ef"
     assert trip["deploy"]["title"] == "chore: update GitHub org"
     assert trip["deploy"]["failed_open"] == 0
     assert db.get_project("mealwiki")["deploy"]["failed_open"] == 1
-    assert db.get_project("urban-prep")["deploy"]["sha"] == ""
+    assert db.get_project("localseat")["deploy"]["sha"] == ""
 
 
 def test_health_detail_keeps_only_known_scalars(client):
@@ -166,8 +166,8 @@ def test_health_detail_keeps_only_known_scalars(client):
                 200,
                 json={"ok": True, "last_sync": "2026-12-07T21:30:28+00:00", "last_status": "success", "secret": "x", "nested": {"a": 1}},
             )
-        if request.url.host == "urbanprep.wingcraft.co":
-            return httpx.Response(200, json={"status": "ok", "version": "1.0.0", "db": "connected"})
+        if request.url.host == "localseat.wingcraft.co":
+            return httpx.Response(200, json={"ok": True, "service": "localseat", "version": "8bfb9d9" * 5 + "abcde"})
         return httpx.Response(200, text="not json")
 
     async def run():
@@ -180,5 +180,37 @@ def test_health_detail_keeps_only_known_scalars(client):
         "last_sync": "2026-12-07T21:30:28+00:00",
         "last_status": "success",
     }
-    assert db.get_project("urban-prep")["health"]["detail"]["version"] == "1.0.0"
+    assert db.get_project("localseat")["health"]["detail"]["service"] == "localseat"
     assert db.get_project("mealwiki")["health"]["detail"] == {}
+
+
+def _old_db_with_urban_prep() -> None:
+    """Simulate a DB created before data version 1 (urban-prep seeded, no localseat)."""
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM projects WHERE id = 'localseat'")
+        conn.execute(
+            "INSERT INTO projects (id, name, status, stage_targets_json, created_at, updated_at) "
+            "VALUES ('urban-prep', '어반프렙 (Urban Prep OS)', 'paused', '{}', '2026-12-01', '2026-12-01')"
+        )
+        conn.execute("PRAGMA user_version = 0")
+
+
+def test_urban_prep_excluded_and_localseat_added_once(client):
+    _old_db_with_urban_prep()
+    db.init_db()
+    assert db.get_project("urban-prep")["status"] == "archived"
+    seat = db.get_project("localseat")
+    assert seat["domain"] == "localseat.wingcraft.co"
+    assert seat["repo"] == "wingcraft-co/localseat"
+    assert seat["deploy_mode"] == "home-deployer"
+
+    ids = [p["id"] for p in client.get("/api/overview").json()["portfolio"]]
+    assert ids == ["trip", "mealwiki", "localseat"]
+    # Still listed for settings so it can be restored, but no connector touches it.
+    assert "urban-prep" in [p["id"] for p in client.get("/api/bootstrap").json()["projects"]]
+    assert all("urban-prep" not in c["projects"] for c in client.get("/api/bootstrap").json()["connectors"])
+
+    # Runs once: restoring it by hand survives a restart.
+    db.update_project("urban-prep", {"status": "paused"})
+    db.init_db()
+    assert db.get_project("urban-prep")["status"] == "paused"

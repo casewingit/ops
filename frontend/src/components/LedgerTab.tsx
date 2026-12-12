@@ -255,7 +255,7 @@ export function LedgerTab({ projects, selectedProject, revenues, costs, timeEntr
               onChange={(e) => setRevProject(e.target.value)}
               className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
             >
-              {projects.map((p) => (
+              {projects.filter((p) => p.status !== "archived").map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name.split(" ")[0]}
                 </option>
@@ -369,7 +369,7 @@ export function LedgerTab({ projects, selectedProject, revenues, costs, timeEntr
               onChange={(e) => setCsvProject(e.target.value)}
               className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
             >
-              {projects.map((p) => (
+              {projects.filter((p) => p.status !== "archived").map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name.split(" ")[0]}
                 </option>
@@ -427,7 +427,7 @@ export function LedgerTab({ projects, selectedProject, revenues, costs, timeEntr
               className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
             >
               <option value="shared">공통(스튜디오)</option>
-              {projects.map((p) => (
+              {projects.filter((p) => p.status !== "archived").map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name.split(" ")[0]}
                 </option>
@@ -530,7 +530,7 @@ export function LedgerTab({ projects, selectedProject, revenues, costs, timeEntr
             onChange={(e) => setTimeProject(e.target.value)}
             className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs sm:col-span-2"
           >
-            {projects.map((p) => (
+            {projects.filter((p) => p.status !== "archived").map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name.split(" ")[0]}
               </option>

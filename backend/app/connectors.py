@@ -55,7 +55,7 @@ def _load_google_service_account() -> dict[str, Any] | None:
 
 
 def connector_statuses() -> list[dict[str, Any]]:
-    projects = db.list_projects()
+    projects = db.list_projects(include_archived=False)
     has_tp = bool(os.getenv("TRAVELPAYOUTS_API_TOKEN", "").strip())
     has_google_sa = _load_google_service_account() is not None
     ga4_configured = [p["id"] for p in projects if p["ga4_property_id"]]
@@ -152,7 +152,7 @@ def _health_detail(resp: httpx.Response) -> dict[str, Any]:
 
 async def sync_health(client: httpx.AsyncClient | None = None) -> dict[str, Any]:
     started = db.now_iso()
-    projects = db.list_projects()
+    projects = db.list_projects(include_archived=False)
     checked = 0
     healthy = 0
     own_client = client is None
@@ -214,7 +214,7 @@ async def sync_travelpayouts(days: int = 30, client: httpx.AsyncClient | None = 
             started_at=started,
         )
 
-    projects = db.list_projects()
+    projects = db.list_projects(include_archived=False)
     marker_map = {
         p["travelpayouts_marker"]: p["id"]
         for p in projects
@@ -387,7 +387,7 @@ async def _google_access_token(scope: str, client: httpx.AsyncClient) -> str:
 async def sync_ga4(days: int = 30, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
     started = db.now_iso()
     sa = _load_google_service_account()
-    projects = [p for p in db.list_projects() if p.get("ga4_property_id")]
+    projects = [p for p in db.list_projects(include_archived=False) if p.get("ga4_property_id")]
     if not sa or not projects:
         reason = "Google 서비스 계정 미설정" if not sa else "GA4 속성 ID가 등록된 프로젝트 없음"
         return db.record_sync_run(
@@ -584,7 +584,7 @@ async def sync_deploys(client: httpx.AsyncClient | None = None) -> dict[str, Any
     """Latest home-deployer result per project, read from the deploy issues it files on GitHub."""
     started = db.now_iso()
     projects = [
-        p for p in db.list_projects() if p.get("repo") and p.get("deploy_mode") == "home-deployer"
+        p for p in db.list_projects(include_archived=False) if p.get("repo") and p.get("deploy_mode") == "home-deployer"
     ]
     if not projects:
         return db.record_sync_run(
@@ -674,7 +674,7 @@ async def sync_deploys(client: httpx.AsyncClient | None = None) -> dict[str, Any
 async def sync_gsc(days: int = 30, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
     started = db.now_iso()
     sa = _load_google_service_account()
-    projects = [p for p in db.list_projects() if p.get("gsc_site_url")]
+    projects = [p for p in db.list_projects(include_archived=False) if p.get("gsc_site_url")]
     if not sa or not projects:
         reason = "Google 서비스 계정 미설정" if not sa else "GSC 속성 URL이 등록된 프로젝트 없음"
         return db.record_sync_run(
